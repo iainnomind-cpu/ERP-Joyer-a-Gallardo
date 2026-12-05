@@ -399,31 +399,63 @@ export default function SalesModule({ currentUser, permissions }: SalesModulePro
     setShowSessionHistory(true);
   };
 
-  const handleScanBarcode = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && scannerInput) {
-      const searchStr = scannerInput.trim().toLowerCase();
-      // Buscar coincidencia exacta por SKU (insensible a mayúsculas)
-      let product = products.find(p => p.sku.toLowerCase() === searchStr);
-      
-      // Si no hay coincidencia exacta, buscar coincidencia parcial
-      if (!product) {
-        const partialMatches = products.filter(p => 
-          p.sku.toLowerCase().includes(searchStr) || 
-          p.name.toLowerCase().includes(searchStr)
-        );
-        if (partialMatches.length === 1) {
-          product = partialMatches[0];
-        }
-      }
+  /** Deja sólo letras y números, para comparar sin importar guiones ni espacios.
+   *  Las pistolas configuradas con otra distribución de teclado suelen mandar
+   *  un carácter distinto en lugar del guión, y así la lectura igual coincide. */
+  const normalizeCode = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-      if (product) {
-        addToCart(product);
-        setScannerInput('');
-      } else {
-        alert(`Producto no encontrado con SKU o nombre: ${scannerInput}`);
-        setScannerInput('');
+  const handleScanBarcode = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Las pistolas terminan la lectura con Enter; algunas con Tab.
+    if (e.key !== 'Enter' && e.key !== 'Tab') return;
+    if (!scannerInput.trim()) return;
+    e.preventDefault();
+
+    const raw = scannerInput.trim();
+    const searchStr = raw.toLowerCase();
+    const normalized = normalizeCode(raw);
+
+    // 1) SKU exacto (sin distinguir mayúsculas)
+    let product = products.find(p => p.sku.toLowerCase() === searchStr);
+
+    // 2) SKU exacto ignorando guiones y espacios
+    if (!product && normalized) {
+      const normMatches = products.filter(p => normalizeCode(p.sku) === normalized);
+      if (normMatches.length === 1) product = normMatches[0];
+    }
+
+    // 3) Coincidencia parcial por SKU o nombre, sólo si es inequívoca
+    if (!product) {
+      const partialMatches = products.filter(p =>
+        p.sku.toLowerCase().includes(searchStr) ||
+        p.name.toLowerCase().includes(searchStr)
+      );
+      if (partialMatches.length === 1) {
+        product = partialMatches[0];
       }
     }
+
+    if (product) {
+      addToCart(product);
+    } else {
+      // El catálogo de ventas sólo trae piezas con stock. Si no apareció,
+      // revisar el catálogo completo para distinguir "sin stock" de "no existe":
+      // decir "no encontrado" cuando en realidad está agotado confunde en caja.
+      const { data: sinStock } = await supabase
+        .from('products')
+        .select('name, sku, total_stock')
+        .ilike('sku', raw)
+        .maybeSingle();
+
+      if (sinStock) {
+        alert(`"${sinStock.name}" (${sinStock.sku}) está agotado: 0 piezas en existencia.\n\nNo se puede agregar a la venta.`);
+      } else {
+        alert(`Producto no encontrado con SKU o nombre: ${raw}`);
+      }
+    }
+
+    setScannerInput('');
+    // Devolver el foco para poder escanear la siguiente pieza de inmediato.
+    scannerRef.current?.focus();
   };
 
   const addToCart = (product: Product) => {
@@ -1821,7 +1853,7 @@ ${selectedPaymentMethod === 'credit' ? `Crédito Restante: $${(selectedCustomer!
                     type="text"
                     value={scannerInput}
                     onChange={(e) => setScannerInput(e.target.value)}
-                    onKeyPress={handleScanBarcode}
+                    onKeyDown={handleScanBarcode}
                     placeholder="Escanee el código o ingrese el SKU"
                     className="w-full px-3 py-2 border border-blue-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                     autoFocus

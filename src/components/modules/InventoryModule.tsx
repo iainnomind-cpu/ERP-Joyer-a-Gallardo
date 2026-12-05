@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { supabase, Product, StockAlert } from '../../lib/supabase';
 import { Package, Search, AlertCircle, Plus, TrendingDown, Edit2, Save, X, History, Printer, Wand2, Clock, ArrowUpCircle, ArrowDownCircle, Activity, Trash2, Edit } from 'lucide-react';
 import { ModulePermissions } from '../../lib/permissions';
+import { code128SVG, code128TotalModules, MM, MIN_MODULE_MM } from '../../lib/barcode';
 
 interface CurrentUser {
   id: string;
@@ -375,21 +376,49 @@ export default function InventoryModule({ currentUser, permissions }: InventoryM
   };
 
   const generateBarcodeHTML = (sku: string, isSmallLabel: boolean = false) => {
-    const bars = sku.split('').map((char) => {
-      const code = char.charCodeAt(0);
-      const height = isSmallLabel ? 20 + (code % 10) : 20 + (code % 10);
-      const width = isSmallLabel ? 1.5 : (code % 2 === 0 ? 2 : 3);
-      return `<div style="width: ${width}px; height: ${height}px; background: black; display: inline-block; margin: 0 ${isSmallLabel ? '0.5' : '1'}px;"></div>`;
-    }).join('');
+    // Code 128B real: es lo que la pistola lectora puede decodificar.
+    // La etiqueta 29x90 sólo tiene 27mm de ancho, así que ahí el código se
+    // imprime girado, a lo largo de los 90mm, para que las barras no queden
+    // tan finas que la pistola no las distinga.
+    if (isSmallLabel) {
+      const barcodeHeight = 38;
+      const maxWidth = 78 * MM; // a lo largo de la etiqueta
+      const svg = code128SVG(sku, {
+        moduleWidth: 2,
+        height: barcodeHeight,
+        displayValue: true,
+        fontSize: 11,
+        maxWidth,
+      });
+      const totalModules = code128TotalModules(sku);
+      const renderedWidth = Math.min(totalModules * 2, maxWidth);
+      const boxHeight = renderedWidth;
+      const boxWidth = barcodeHeight + 15;
+
+      // El contenedor girado necesita ancho explícito: sin él, el max-width
+      // del SVG lo encoge al ancho de la caja y el código queda ilegible.
+      return `
+        <div style="display: flex; justify-content: center; align-items: center; width: 100%; height: ${boxHeight}px; margin: 2mm 0;">
+          <div style="width: ${boxWidth}px; height: ${boxHeight}px; position: relative;">
+            <div style="position: absolute; top: 50%; left: 50%; width: ${renderedWidth}px; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center;">
+              ${svg}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const svg = code128SVG(sku, {
+      moduleWidth: 2,
+      height: 40,
+      displayValue: true,
+      fontSize: 12,
+      maxWidth: 52 * MM, // 58mm de área útil menos los márgenes
+    });
 
     return `
-      <div style="text-align: center; margin: ${isSmallLabel ? '3mm' : '3mm'} 0;">
-        <div style="display: inline-flex; align-items: flex-end; height: ${isSmallLabel ? '30px' : '25px'}; border-left: 2px solid black; border-right: 2px solid black; padding: 0 2px;">
-          ${bars}
-        </div>
-        <div style="font-size: ${isSmallLabel ? '9pt' : '7pt'}; font-family: 'Courier New', monospace; letter-spacing: 0.5px; margin-top: 1mm;">
-          ${sku}
-        </div>
+      <div style="text-align: center; margin: 2mm 0;">
+        ${svg}
       </div>
     `;
   };
@@ -1855,49 +1884,41 @@ export default function InventoryModule({ currentUser, permissions }: InventoryM
                       )}
                     </div>
                     {labelConfig.showBarcode && (
-                      <div style={{ marginTop: 'auto', paddingTop: labelConfig.size === '29x90' ? '4px' : '4px' }}>
-                        <div style={{ textAlign: 'center' }}>
-                          <div style={{
-                            display: 'inline-flex',
-                            alignItems: 'flex-end',
-                            height: labelConfig.size === '29x90' ? '30px' : '25px',
-                            borderLeft: '2px solid black',
-                            borderRight: '2px solid black',
-                            padding: '0 2px',
-                            gap: labelConfig.size === '29x90' ? '0.5px' : '1px'
-                          }}>
-                            {showLabelModal.sku.split('').map((char, idx) => {
-                              const code = char.charCodeAt(0);
-                              const height = labelConfig.size === '29x90' ? 20 + (code % 10) : 20 + (code % 10);
-                              const width = labelConfig.size === '29x90' ? 1.5 : (code % 2 === 0 ? 2 : 3);
-                              return (
-                                <div
-                                  key={idx}
-                                  style={{
-                                    width: `${width}px`,
-                                    height: `${height}px`,
-                                    background: 'black',
-                                    display: 'inline-block'
-                                  }}
-                                />
-                              );
-                            })}
-                          </div>
-                          <div style={{
-                            fontSize: labelConfig.size === '29x90' ? '9pt' : '7pt',
-                            fontFamily: 'Courier New, monospace',
-                            letterSpacing: '0.5px',
-                            marginTop: '2px'
-                          }}>
-                            {showLabelModal.sku}
-                          </div>
-                        </div>
+                      <div style={{ marginTop: 'auto', paddingTop: '4px' }}>
+                        <div
+                          style={{ textAlign: 'center' }}
+                          dangerouslySetInnerHTML={{
+                            __html: code128SVG(showLabelModal.sku, {
+                              moduleWidth: 2,
+                              height: labelConfig.size === '29x90' ? 30 : 26,
+                              displayValue: true,
+                              fontSize: 9,
+                              // Mismo espacio útil que al imprimir, para que la
+                              // vista previa refleje el grosor real de las barras.
+                              maxWidth: (labelConfig.size === '29x90' ? 78 : 52) * MM,
+                            }),
+                          }}
+                        />
                       </div>
                     )}
                   </div>
                 </div>
                 <p className="text-xs text-gray-500 text-center mt-2">
                   Vista previa aproximada. El tamaño real puede variar según la impresora.
+                  {labelConfig.showBarcode && (() => {
+                    const availableMm = labelConfig.size === '29x90' ? 78 : 52;
+                    const modules = code128TotalModules(showLabelModal.sku);
+                    const moduleMm = modules ? Math.min(2 / MM, availableMm / modules) : 0;
+                    if (moduleMm && moduleMm < MIN_MODULE_MM) {
+                      return (
+                        <span className="block mt-1 text-amber-700 font-medium">
+                          El SKU es muy largo para este tamaño: las barras quedan muy finas
+                          y la pistola puede no leerlas. Usa una etiqueta más grande.
+                        </span>
+                      );
+                    }
+                    return null;
+                  })()}
                 </p>
               </div>
             </div>
